@@ -1,0 +1,6 @@
+@app_slm_HostAddress = http://localhost:5207
+
+GET {{app_slm_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
