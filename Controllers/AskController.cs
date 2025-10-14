@@ -1,68 +1,82 @@
-﻿using app_slm.Models;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
-using System.Text;
+﻿using Microsoft.AspNetCore.Mvc;
+using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
-namespace app_slm.Controllers
+namespace slm_api.Controllers
 {
-    [Route("api/[controller]")]
     [ApiController]
-    public class AskController : ControllerBase
+    [Route("api/[controller]")]
+    public class ChatController : ControllerBase
     {
         private readonly HttpClient _httpClient;
+        private readonly ILogger<ChatController> _logger;
+        private readonly string _ollamaApiUrl;
 
-        public AskController(HttpClient httpClient)
+        public ChatController(IHttpClientFactory httpClientFactory, ILogger<ChatController> logger, IConfiguration configuration)
         {
-            _httpClient = httpClient;
+            _httpClient = httpClientFactory.CreateClient();
+            _logger = logger;
+            _ollamaApiUrl = configuration["OLLAMA_API_URL"] ?? "http://localhost:11434";
         }
 
-        [HttpPost]
-        public async Task<ActionResult<AskResponse>> AskModel([FromBody] AskRequest request)
+        public class ChatRequest
         {
-            var requestBody = new
+            public string Prompt { get; set; } = string.Empty;
+        }
+
+        public class ChatResponse
+        {
+            public string Response { get; set; } = string.Empty;
+        }
+
+        public class OllamaResponse
+        {
+            [JsonPropertyName("model")]
+            public string Model { get; set; } = string.Empty;
+
+            [JsonPropertyName("response")]
+            public string Response { get; set; } = string.Empty;
+
+            [JsonPropertyName("done")]
+            public bool Done { get; set; }
+        }
+
+        [HttpPost("generate")]
+        public async Task<IActionResult> Generate([FromBody] ChatRequest request)
+        {
+            try
             {
-                model = "phi3",
-                prompt = request.Prompt
-            };
+                var apiUrl = $"{_ollamaApiUrl}/api/generate";
+                _logger.LogInformation("Sending request to Ollama at {Url}", apiUrl);
 
-            var json = JsonSerializer.Serialize(requestBody);
-            var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-            var response = await _httpClient.PostAsync(
-                "http://localhost:11434/api/generate",
-                new StringContent(JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json")
-            );
-
-            var sb = new StringBuilder();
-
-            using var stream = await response.Content.ReadAsStreamAsync();
-            using var reader = new StreamReader(stream);
-
-            while (!reader.EndOfStream)
-            {
-                var line = await reader.ReadLineAsync();
-                if (string.IsNullOrWhiteSpace(line)) continue;
-
-                try
+                var ollamaRequest = new
                 {
-                    using var doc = JsonDocument.Parse(line);
-                    if (doc.RootElement.TryGetProperty("response", out var resProp))
-                    {
-                        sb.Append(resProp.GetString());
-                    }
-                }
-                catch
+                    model = "phi3:mini",
+                    prompt = request.Prompt,
+                    stream = false
+                };
+
+                using var response = await _httpClient.PostAsJsonAsync(apiUrl, ollamaRequest);
+
+                if (!response.IsSuccessStatusCode)
                 {
-                    // skip malformed lines
+                    var errorText = await response.Content.ReadAsStringAsync();
+                    _logger.LogError("Ollama API error: {Error}", errorText);
+                    return StatusCode((int)response.StatusCode, errorText);
                 }
+
+                var responseContent = await response.Content.ReadAsStringAsync();
+                var ollamaResponse = JsonSerializer.Deserialize<OllamaResponse>(responseContent);
+
+                _logger.LogInformation("Received response from Ollama");
+                return Ok(new ChatResponse { Response = ollamaResponse?.Response ?? string.Empty });
             }
-
-            return Ok(new { answer = sb.ToString().Trim() });
-        
-            //var result = await response.Content.ReadAsStringAsync();
-
-            //return Ok(new AskResponse { Answer = result });
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error generating response from model");
+                return StatusCode(500, new { error = ex.Message });
+            }
         }
     }
 }
